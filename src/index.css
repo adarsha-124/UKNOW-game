@@ -1,0 +1,83 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100dvh;
+    width: 100vw;
+    overflow: hidden;
+    background-color: #0D0F14;
+    color: #f1f5f9;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+    overscroll-behavior: none;
+  }
+
+  input,
+  textarea {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+}
+
+/* Subtle glassmorphic utility */
+.glass-panel {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.018));
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+
+/* Dark holographic metallic gradient for Wild cards */
+.wild-holo-bg {
+  background:
+    radial-gradient(circle at 20% 20%, rgba(255, 51, 85, 0.35), transparent 50%),
+    radial-gradient(circle at 80% 20%, rgba(30, 136, 255, 0.35), transparent 50%),
+    radial-gradient(circle at 80% 80%, rgba(0, 217, 126, 0.3), transparent 50%),
+    radial-gradient(circle at 20% 80%, rgba(255, 209, 42, 0.3), transparent 50%),
+    linear-gradient(135deg, #161925 0%, #0d1018 50%, #1b1e2e 100%);
+  background-size: 200% 200%;
+}
+
+/* Street-art chunky hard drop shadow for card text */
+.card-text-shadow {
+  text-shadow:
+    -1.5px -1.5px 0 #000,
+    1.5px -1.5px 0 #000,
+    -1.5px 1.5px 0 #000,
+    1.5px 1.5px 0 #000,
+    4px 4px 0 #000;
+}
+
+.card-corner-shadow {
+  text-shadow:
+    -1px -1px 0 #000,
+    1px -1px 0 #000,
+    -1px 1px 0 #000,
+    1px 1px 0 #000,
+    2.5px 2.5px 0 #000;
+}
+
+/* Custom thin horizontal scrollbar for large hands */
+.hand-scroll::-webkit-scrollbar {
+  height: 6px;
+}
+
+.hand-scroll::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 9999px;
+}
+
+.hand-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 9999px;
+}
+
+.hand-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
