@@ -24,6 +24,11 @@ function makeTestMatch(playerCount = 3): ServerGameState {
     state = addOrReconnectPlayer(state, `p${i}`, `Player${i}`).state;
   }
   state = startRound(state, () => 0.42, 10_000).state;
+  // Normalize starter state so unit tests are isolated from random starter action cards
+  state.pendingDrawCount = 0;
+  state.lastDrawValue = 0;
+  state.direction = 1;
+  state.currentTurnIndex = 0;
   return state;
 }
 
@@ -382,12 +387,17 @@ describe('Special Card Mechanics & Mercy Rule', () => {
     expect(MAX_PLAYERS).toBe(10);
     expect(TURN_DURATION_MS).toBe(90_000);
 
-    const state = makeTestMatch(10);
-    expect(state.players).toHaveLength(10);
+    let lobby = createLobbyState('TEN10', 'p1', 'Alice');
+    for (let i = 2; i <= 10; i++) {
+      lobby = addOrReconnectPlayer(lobby, `p${i}`, `Player${i}`).state;
+    }
+    expect(lobby.players).toHaveLength(10);
+
+    const extra = addOrReconnectPlayer(lobby, 'p11', 'Overflow');
+    expect(extra.error).toContain('10');
+
+    const state = startRound(lobby, () => 0.42, 10_000).state;
     expect(state.players.every((p) => p.hand.length === 7)).toBe(true);
     expect(state.turnExpiresAt - 10_000).toBe(90_000);
-
-    const extra = addOrReconnectPlayer(state, 'p11', 'Overflow');
-    expect(extra.error).toContain('10');
   });
 });

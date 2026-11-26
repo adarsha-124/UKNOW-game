@@ -499,7 +499,7 @@ function resolveWildAndColoredEffect(
   player: Player,
   card: Card,
   chosenColor: CardColor | undefined,
-  rng: () => number,
+  _rng: () => number,
   now: number,
 ): void {
   const activeCount = getActivePlayers(state).length;
