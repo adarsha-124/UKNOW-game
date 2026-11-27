@@ -6,7 +6,7 @@ import {
   resolveExpiredTurn,
   sanitizeStateForPlayer,
 } from '../../engine/rules';
-import type { ClientAction, ServerGameState } from '../../engine/types';
+import type { ClientAction, GameMode, ServerGameState } from '../../engine/types';
 import type { RoomConnectionEvents, RoomTransport } from './types';
 
 const STORAGE_PREFIX = 'uknow_local_room_';
@@ -34,6 +34,7 @@ export function connectLocalRoom(
   playerId: string,
   playerName: string,
   events: RoomConnectionEvents,
+  gameMode: GameMode = 'zero-mercy',
 ): RoomTransport {
   let state: ServerGameState;
   const existing = loadLocalRoom(roomCode);
@@ -42,8 +43,8 @@ export function connectLocalRoom(
     const rejoined = addOrReconnectPlayer(existing, playerId, playerName);
     state = rejoined.state;
   } else {
-    state = createLobbyState(roomCode, playerId, playerName);
-    // Pre-populate 1 AI bot so solo testing is ready in 1 click (host can add up to 5 or remove)
+    state = createLobbyState(roomCode, playerId, playerName, gameMode);
+    // Pre-populate 1 AI bot so solo testing is ready in 1 click (host can add up to 9 or remove)
     state = applyGameAction(state, playerId, { type: 'ADD_BOT' }).state;
   }
 

@@ -1,3 +1,4 @@
+import type { GameMode } from '../../engine/types';
 import { ensurePlayerIdentity, isSupabaseConfigured } from '../supabaseClient';
 import { connectLocalRoom } from './localEngine';
 import { connectSupabaseRealtimeRoom } from './supabaseRealtime';
@@ -8,6 +9,7 @@ export interface ConnectRoomOptions {
   roomCode: string;
   playerName: string;
   isCreator: boolean;
+  gameMode?: GameMode;
   preferredMode?: TransportKind | 'auto';
   events: RoomConnectionEvents;
 }
@@ -16,11 +18,18 @@ export async function connectToRoom(options: ConnectRoomOptions): Promise<RoomTr
   const envMode =
     (import.meta.env.VITE_MULTIPLAYER_MODE as TransportKind | 'auto' | undefined) ?? 'auto';
   const mode = options.preferredMode ?? envMode;
+  const gameMode: GameMode = options.gameMode ?? 'zero-mercy';
 
   const { playerId, hasSupabaseAuth } = await ensurePlayerIdentity();
 
   if (mode === 'local' || !isSupabaseConfigured) {
-    return connectLocalRoom(options.roomCode, playerId, options.playerName, options.events);
+    return connectLocalRoom(
+      options.roomCode,
+      playerId,
+      options.playerName,
+      options.events,
+      gameMode,
+    );
   }
 
   if (mode === 'server') {
@@ -33,6 +42,7 @@ export async function connectToRoom(options: ConnectRoomOptions): Promise<RoomTr
       options.playerName,
       options.isCreator,
       options.events,
+      gameMode,
     );
   }
 
@@ -43,6 +53,7 @@ export async function connectToRoom(options: ConnectRoomOptions): Promise<RoomTr
       options.playerName,
       options.isCreator,
       options.events,
+      gameMode,
     );
   }
 
@@ -55,6 +66,7 @@ export async function connectToRoom(options: ConnectRoomOptions): Promise<RoomTr
         options.playerName,
         options.isCreator,
         options.events,
+        gameMode,
       );
     } catch {
       // Edge function not deployed yet -> fall back to Host-Validated Supabase Realtime
@@ -67,5 +79,6 @@ export async function connectToRoom(options: ConnectRoomOptions): Promise<RoomTr
     options.playerName,
     options.isCreator,
     options.events,
+    gameMode,
   );
 }

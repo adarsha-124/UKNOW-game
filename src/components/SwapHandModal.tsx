@@ -6,31 +6,46 @@ import type { PublicPlayer } from '../engine/types';
 interface SwapHandModalProps {
   opponents: PublicPlayer[];
   secondsLeft: number;
+  drawPenalty?: number;
   onSelectOpponent: (playerId: string) => void;
 }
 
 export const SwapHandModal: React.FC<SwapHandModalProps> = ({
   opponents,
   secondsLeft,
+  drawPenalty,
   onSelectOpponent,
 }) => {
   const minCards = Math.min(...opponents.map((o) => o.cardCount));
+  const isSwapDraw4 = Boolean(drawPenalty && drawPenalty > 0);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
       <motion.div
         initial={{ opacity: 0, scale: 0.92, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        className="glass-panel w-full max-w-md rounded-3xl p-6"
+        className={`glass-panel w-full max-w-md rounded-3xl p-6 ${
+          isSwapDraw4 ? 'border border-[#E6B87D]/45' : ''
+        }`}
       >
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sky-300">
+          <div
+            className={`w-10 h-10 rounded-2xl border flex items-center justify-center ${
+              isSwapDraw4
+                ? 'bg-[#C28840]/25 border-[#E6B87D]/45 text-[#FCD38D]'
+                : 'bg-sky-500/20 border-sky-400/30 text-sky-300'
+            }`}
+          >
             <Shuffle className="w-5 h-5" />
           </div>
           <div>
-            <h3 className="font-display text-xl font-bold text-white">7 — Swap Hands!</h3>
+            <h3 className="font-display text-xl font-bold text-white">
+              {isSwapDraw4 ? `Wild Swap +${drawPenalty}!` : '7 — Swap Hands!'}
+            </h3>
             <p className="text-xs text-slate-400">
-              Choose an opponent to trade entire hands with ({secondsLeft}s)
+              {isSwapDraw4
+                ? `Swap hands with an opponent and force them to draw ${drawPenalty} cards (${secondsLeft}s)`
+                : `Choose an opponent to trade entire hands with (${secondsLeft}s)`}
             </p>
           </div>
         </div>

@@ -8,7 +8,7 @@ import {
   sanitizeStateForPlayer,
   setPlayerConnection,
 } from '../../engine/rules';
-import type { ClientAction, ClientGameView, ServerGameState } from '../../engine/types';
+import type { ClientAction, ClientGameView, GameMode, ServerGameState } from '../../engine/types';
 import { supabase } from '../supabaseClient';
 import type { RoomConnectionEvents, RoomTransport } from './types';
 
@@ -50,6 +50,7 @@ export async function connectSupabaseRealtimeRoom(
   playerName: string,
   isCreator: boolean,
   events: RoomConnectionEvents,
+  gameMode: GameMode = 'zero-mercy',
 ): Promise<RoomTransport> {
   if (!supabase) {
     throw new Error('Supabase is not configured.');
@@ -65,7 +66,7 @@ export async function connectSupabaseRealtimeRoom(
     amIHost = true;
     serverState = addOrReconnectPlayer(backup, playerId, playerName).state;
   } else if (isCreator) {
-    serverState = createLobbyState(normalizedCode, playerId, playerName);
+    serverState = createLobbyState(normalizedCode, playerId, playerName, gameMode);
     saveHostBackup(serverState);
   }
 
@@ -294,7 +295,9 @@ export async function connectSupabaseRealtimeRoom(
     },
     disconnect() {
       window.clearInterval(loop);
-      void supabase?.removeChannel(channel);
+      void channel.untrack().finally(() => {
+        void supabase?.removeChannel(channel);
+      });
     },
   };
 }

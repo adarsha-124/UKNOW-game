@@ -1,6 +1,6 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import type { Card } from '../engine/types';
+import type { Card, DeckSide, GameMode } from '../engine/types';
 import { CardView } from './CardView';
 
 interface PlayerHandProps {
@@ -10,6 +10,10 @@ interface PlayerHandProps {
   canPlayCard: (card: Card) => boolean;
   onPlayCard: (card: Card) => void;
   compact?: boolean;
+  gameMode?: GameMode;
+  cardSide?: DeckSide;
+  flipKey?: number;
+  isPeeking?: boolean;
 }
 
 export const PlayerHand: React.FC<PlayerHandProps> = ({
@@ -19,6 +23,10 @@ export const PlayerHand: React.FC<PlayerHandProps> = ({
   canPlayCard,
   onPlayCard,
   compact = false,
+  gameMode = 'zero-mercy',
+  cardSide = 'light',
+  flipKey = 0,
+  isPeeking = false,
 }) => {
   const overlapClass = compact
     ? cards.length > 16
@@ -33,16 +41,20 @@ export const PlayerHand: React.FC<PlayerHandProps> = ({
         : '-ml-3 sm:-ml-4';
 
   return (
-    <div className="w-full max-w-5xl mx-auto px-2 sm:px-4">
-      <div
+    <div className="w-full max-w-5xl mx-auto px-2 sm:px-4" style={{ perspective: '1000px' }}>
+      <motion.div
+        key={flipKey}
+        initial={flipKey > 0 ? { rotateY: 90, scale: 0.96 } : false}
+        animate={{ rotateY: 0, scale: 1 }}
+        transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
         className={`hand-scroll flex items-end justify-start sm:justify-center overflow-x-auto overflow-y-hidden touch-pan-x px-4 ${
           compact ? 'h-[106px] pt-2.5 pb-1.5' : 'pt-7 pb-3'
         }`}
       >
         <AnimatePresence initial={false}>
           {cards.map((card, index) => {
-            const playable = isMyTurn && canPlayCard(card);
-            const dimmed = isMyTurn && !playable;
+            const playable = !isPeeking && isMyTurn && canPlayCard(card);
+            const dimmed = !isPeeking && isMyTurn && !playable;
 
             const mid = (cards.length - 1) / 2;
             const offset = index - mid;
@@ -66,13 +78,15 @@ export const PlayerHand: React.FC<PlayerHandProps> = ({
                   playable={playable}
                   dimmed={dimmed}
                   isNew={card.id === lastDrawnCardId}
+                  gameMode={gameMode}
+                  cardSide={cardSide}
                   onClick={playable ? () => onPlayCard(card) : undefined}
                 />
               </motion.div>
             );
           })}
         </AnimatePresence>
-      </div>
+      </motion.div>
     </div>
   );
 };

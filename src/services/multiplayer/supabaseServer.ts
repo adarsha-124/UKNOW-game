@@ -1,5 +1,5 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import type { Card, ClientAction, ClientGameView, PublicPlayer } from '../../engine/types';
+import type { Card, ClientAction, ClientGameView, GameMode, PublicPlayer } from '../../engine/types';
 import { supabase } from '../supabaseClient';
 import type { RoomConnectionEvents, RoomTransport } from './types';
 
@@ -21,6 +21,7 @@ export async function connectSupabaseServerRoom(
   playerName: string,
   isCreator: boolean,
   events: RoomConnectionEvents,
+  gameMode: GameMode = 'zero-mercy',
 ): Promise<RoomTransport> {
   if (!supabase) throw new Error('Supabase is not configured.');
 
@@ -33,6 +34,7 @@ export async function connectSupabaseServerRoom(
       operation: isCreator ? 'CREATE_OR_JOIN' : 'JOIN',
       roomCode: normalizedCode,
       playerName,
+      gameMode,
     },
   });
 

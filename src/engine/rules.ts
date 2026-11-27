@@ -1,13 +1,17 @@
 import {
-  CARD_COLORS,
-  MAX_PLAYERS,
   MERCY_ELIMINATION_BONUS,
   MERCY_LIMIT,
   TURN_DURATION_MS,
+  TWO_SIDE_MAX_PLAYERS,
+  applySideToCard,
   createFullDeck,
+  createTwoSideDeck,
+  createZeroMercyExpansionDeck,
   formatCardName,
   getCardPoints,
+  getColorsForState,
   getDrawValue,
+  getMaxPlayersForMode,
   isWildCard,
   shuffleCards,
 } from './deck.ts';
@@ -17,6 +21,7 @@ import type {
   ClientAction,
   ClientGameView,
   GameLogEntry,
+  GameMode,
   Player,
   PublicPlayer,
   ServerGameState,
@@ -47,6 +52,10 @@ const BOT_NAMES = [
   'Flux Bot',
 ];
 
+function isMercyMode(gameMode: GameMode): boolean {
+  return gameMode === 'zero-mercy' || gameMode === 'zero-mercy-expansion';
+}
+
 function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
 }
@@ -67,9 +76,12 @@ export function createLobbyState(
   roomCode: string,
   hostId: string,
   hostName: string,
+  gameMode: GameMode = 'zero-mercy',
 ): ServerGameState {
   return {
     roomCode: roomCode.toUpperCase(),
+    gameMode,
+    activeSide: 'light',
     roundNumber: 0,
     phase: 'lobby',
     players: [
@@ -138,8 +150,12 @@ export function addOrReconnectPlayer(
   if (next.phase !== 'lobby') {
     return { state, error: 'Game already in progress. Only existing seated players can rejoin.' };
   }
-  if (next.players.length >= MAX_PLAYERS) {
-    return { state, error: `Room is full (maximum ${MAX_PLAYERS} players).` };
+  const maxPlayers = getMaxPlayersForMode(next.gameMode);
+  if (next.players.length >= maxPlayers) {
+    return {
+      state,
+      error: `Room is full (maximum ${maxPlayers} players${next.gameMode === 'two-side' ? ' in UKNOW: Two Side' : ''}).`,
+    };
   }
 
   const seatIndex = next.players.length;
@@ -335,6 +351,23 @@ function checkLastStandingWinner(state: ServerGameState, now: number): boolean {
   return false;
 }
 
+function flipAllCards(state: ServerGameState): void {
+  state.activeSide = state.activeSide === 'light' ? 'dark' : 'light';
+  state.drawPile = state.drawPile.map((c) => applySideToCard(c, state.activeSide));
+  state.discardPile = state.discardPile.map((c) => applySideToCard(c, state.activeSide));
+  state.graveyard = state.graveyard.map((c) => applySideToCard(c, state.activeSide));
+  for (const p of state.players) {
+    p.hand = p.hand.map((c) => applySideToCard(c, state.activeSide));
+  }
+  const top = state.discardPile[state.discardPile.length - 1];
+  const validColors = getColorsForState(state.gameMode, state.activeSide);
+  if (top && top.color !== 'wild' && validColors.includes(top.color)) {
+    state.activeColor = top.color;
+  } else {
+    state.activeColor = validColors[0];
+  }
+}
+
 export function startRound(
   state: ServerGameState,
   rng: () => number = Math.random,
@@ -343,10 +376,18 @@ export function startRound(
   if (state.players.length < 2) {
     return { state, error: 'Need at least 2 players (or add AI bots) to start.' };
   }
+  const maxPlayers = getMaxPlayersForMode(state.gameMode);
+  if (state.players.length > maxPlayers) {
+    return {
+      state,
+      error: `${state.gameMode === 'two-side' ? 'UKNOW: Two Side' : 'This mode'} supports at most ${maxPlayers} players.`,
+    };
+  }
 
   const next = structuredClone(state);
   next.roundNumber += 1;
   next.phase = 'playing';
+  next.activeSide = 'light';
   next.direction = 1;
   next.pendingDrawCount = 0;
   next.lastDrawValue = 0;
@@ -360,7 +401,12 @@ export function startRound(
   next.roundSummary = null;
   next.graveyard = [];
 
-  let deck = shuffleCards(createFullDeck(), rng);
+  let deck =
+    next.gameMode === 'two-side'
+      ? createTwoSideDeck(rng)
+      : next.gameMode === 'zero-mercy-expansion'
+        ? shuffleCards(createZeroMercyExpansionDeck(), rng)
+        : shuffleCards(createFullDeck(), rng);
 
   for (const p of next.players) {
     p.hand = [];
@@ -392,8 +438,17 @@ export function startRound(
   next.activeColor = starter.color === 'wild' ? 'red' : starter.color;
   next.currentTurnIndex = 0;
 
-  // Apply non-modal starting action effects if the starter card is Skip / Reverse / Draw
-  if (starter.kind === 'skip') {
+  // Apply non-modal starting action effects
+  if (next.gameMode === 'two-side' && starter.kind === 'flip') {
+    flipAllCards(next);
+    pushLog(next, `Starter Flip card flipped the deck to the DARK SIDE!`, 'action', now);
+  } else if (next.gameMode === 'two-side' && starter.kind === 'draw1') {
+    const first = next.players[0];
+    const drawn = pullOneCard(next, rng, now);
+    if (drawn) first.hand.push(drawn);
+    next.currentTurnIndex = getNextActiveIndex(next, 0, 1);
+    pushLog(next, `Starter +1 made ${first.name} draw 1 card and skipped them!`, 'action', now);
+  } else if (starter.kind === 'skip') {
     next.currentTurnIndex = getNextActiveIndex(next, 0, 1);
     pushLog(next, `Starter card ${formatCardName(starter)} skipped ${next.players[0].name}!`, 'action', now);
   } else if (starter.kind === 'reverse') {
@@ -402,14 +457,21 @@ export function startRound(
       next.currentTurnIndex = next.players.length - 1;
     }
     pushLog(next, `Starter card ${formatCardName(starter)} reversed play direction!`, 'action', now);
-  } else if (starter.kind === 'draw2') {
+  } else if (starter.kind === 'skip_two') {
+    next.currentTurnIndex = getNextActiveIndex(next, 0, 2);
+    pushLog(next, `Starter card ${formatCardName(starter)} skipped the first 2 players!`, 'action', now);
+  } else if (isMercyMode(next.gameMode) && starter.kind === 'draw2') {
     next.pendingDrawCount = 2;
     next.lastDrawValue = 2;
     pushLog(next, `Starter card ${formatCardName(starter)} starts with a +2 stack!`, 'danger', now);
-  } else if (starter.kind === 'draw4') {
+  } else if (isMercyMode(next.gameMode) && starter.kind === 'draw4') {
     next.pendingDrawCount = 4;
     next.lastDrawValue = 4;
     pushLog(next, `Starter card ${formatCardName(starter)} starts with a +4 stack!`, 'danger', now);
+  } else if (isMercyMode(next.gameMode) && starter.kind === 'draw6') {
+    next.pendingDrawCount = 6;
+    next.lastDrawValue = 6;
+    pushLog(next, `Starter card ${formatCardName(starter)} starts with a +6 stack!`, 'danger', now);
   } else if (starter.kind === 'skip_everyone') {
     pushLog(next, `Round ${next.roundNumber} begins with ${formatCardName(starter)}!`, 'action', now);
   } else {
@@ -435,8 +497,9 @@ export function isCardPlayable(
 ): boolean {
   if (state.phase !== 'playing' || state.pendingAction) return false;
 
-  // When a draw stack is active, ONLY draw cards with drawValue >= lastDrawValue can be stacked (any color).
+  // When a draw stack is active, stack drawValue >= lastDrawValue OR play Wild Shield to deflect
   if (state.pendingDrawCount > 0) {
+    if (card.kind === 'wild_shield') return true;
     const dv = getDrawValue(card);
     return dv !== null && dv >= state.lastDrawValue;
   }
@@ -463,6 +526,11 @@ export function isCardPlayable(
     return true;
   }
 
+  // Colored +6 matches either Colored +6 or Wild +6 on normal turns
+  if (card.kind === 'draw6' && (topCard.kind === 'draw6' || topCard.kind === 'wild_draw6')) {
+    return true;
+  }
+
   if (card.kind !== 'number' && card.kind === topCard.kind) {
     return true;
   }
@@ -479,9 +547,17 @@ export function hasAnyPlayableCard(state: ServerGameState, playerId: string): bo
 function isHeavyImpactCard(card: Card): boolean {
   return (
     card.kind === 'draw4' ||
+    card.kind === 'draw5' ||
+    card.kind === 'draw6' ||
+    card.kind === 'skip_two' ||
+    card.kind === 'flip' ||
     card.kind === 'wild_reverse_draw4' ||
+    card.kind === 'wild_swap_draw4' ||
     card.kind === 'wild_draw6' ||
+    card.kind === 'wild_draw8' ||
     card.kind === 'wild_draw10' ||
+    card.kind === 'wild_shield' ||
+    card.kind === 'wild_draw_color' ||
     card.kind === 'skip_everyone' ||
     card.kind === 'wild_color_roulette'
   );
@@ -494,12 +570,118 @@ function advanceTurn(state: ServerGameState, steps: number, now: number): void {
   state.turnExpiresAt = now + TURN_DURATION_MS;
 }
 
+function findShieldDefender(
+  state: ServerGameState,
+  attackerId: string,
+  specificTargetId?: string,
+): Player | null {
+  if (state.gameMode !== 'zero-mercy-expansion') return null;
+
+  if (specificTargetId) {
+    const target = state.players.find(
+      (p) => p.id === specificTargetId && !p.eliminated && p.id !== attackerId,
+    );
+    if (!target) return null;
+    return target.hand.some((c) => c.kind === 'wild_shield') ? target : null;
+  }
+
+  const count = state.players.length;
+  for (let step = 1; step < count; step++) {
+    const idx = (state.currentTurnIndex + state.direction * step + count * 4) % count;
+    const candidate = state.players[idx];
+    if (
+      candidate &&
+      !candidate.eliminated &&
+      candidate.id !== attackerId &&
+      candidate.hand.some((c) => c.kind === 'wild_shield')
+    ) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function executeZeroPassHands(state: ServerGameState, actor: Player, now: number): void {
+  const activeIndices = state.players
+    .map((p, idx) => (!p.eliminated ? idx : -1))
+    .filter((idx) => idx !== -1);
+
+  if (activeIndices.length >= 2) {
+    const snapshotHands = activeIndices.map((idx) => state.players[idx].hand);
+    for (let i = 0; i < activeIndices.length; i++) {
+      const targetPos =
+        state.direction === 1
+          ? (i + 1) % activeIndices.length
+          : (i - 1 + activeIndices.length) % activeIndices.length;
+      const receiver = state.players[activeIndices[targetPos]];
+      receiver.hand = snapshotHands[i];
+      resetUknowFlags(receiver);
+    }
+    pushLog(state, `${actor.name} played 0 — ALL HANDS PASSED!`, 'action', now);
+    for (const idx of activeIndices) {
+      if (state.players[idx].hand.length >= MERCY_LIMIT) {
+        eliminatePlayer(state, state.players[idx], actor.id, now);
+      }
+    }
+    if (checkLastStandingWinner(state, now)) return;
+  }
+  advanceTurn(state, 1, now);
+}
+
+function executeSwapHandTarget(
+  state: ServerGameState,
+  actor: Player,
+  target: Player,
+  drawPenalty: number | undefined,
+  rng: () => number,
+  now: number,
+): void {
+  const temp = actor.hand;
+  actor.hand = target.hand;
+  target.hand = temp;
+
+  let drawnCount = 0;
+  if (drawPenalty && drawPenalty > 0) {
+    for (let i = 0; i < drawPenalty; i++) {
+      const c = pullOneCard(state, rng, now);
+      if (!c) break;
+      target.hand.push(c);
+      drawnCount++;
+      if (target.hand.length >= MERCY_LIMIT) break;
+    }
+  }
+
+  resetUknowFlags(actor);
+  resetUknowFlags(target);
+
+  if (drawPenalty && drawPenalty > 0) {
+    pushLog(
+      state,
+      `${actor.name} played Wild Swap +4 — swapped hands with ${target.name} and forced +${drawnCount}!`,
+      'danger',
+      now,
+    );
+  } else {
+    pushLog(state, `${actor.name} played 7 and swapped hands with ${target.name}!`, 'action', now);
+  }
+
+  if (actor.hand.length >= MERCY_LIMIT) {
+    eliminatePlayer(state, actor, actor.id, now);
+  }
+  if (target.hand.length >= MERCY_LIMIT) {
+    eliminatePlayer(state, target, actor.id, now);
+  }
+  if (checkLastStandingWinner(state, now)) return;
+
+  advanceTurn(state, 1, now);
+}
+
 function resolveWildAndColoredEffect(
   state: ServerGameState,
   player: Player,
   card: Card,
   chosenColor: CardColor | undefined,
-  _rng: () => number,
+  rng: () => number,
   now: number,
 ): void {
   const activeCount = getActivePlayers(state).length;
@@ -507,37 +689,31 @@ function resolveWildAndColoredEffect(
   switch (card.kind) {
     case 'number': {
       state.activeColor = card.color as CardColor;
-      if (card.number === 0) {
-        // 0 = Pass Hands to next active player in current direction
-        const activeIndices = state.players
-          .map((p, idx) => (!p.eliminated ? idx : -1))
-          .filter((idx) => idx !== -1);
-
-        if (activeIndices.length >= 2) {
-          const snapshotHands = activeIndices.map((idx) => state.players[idx].hand);
-          for (let i = 0; i < activeIndices.length; i++) {
-            const targetPos =
-              state.direction === 1
-                ? (i + 1) % activeIndices.length
-                : (i - 1 + activeIndices.length) % activeIndices.length;
-            const receiver = state.players[activeIndices[targetPos]];
-            receiver.hand = snapshotHands[i];
-            resetUknowFlags(receiver);
-          }
-          pushLog(state, `${player.name} played 0 — ALL HANDS PASSED!`, 'action', now);
-          // Safety Mercy check after swaps
-          for (const idx of activeIndices) {
-            if (state.players[idx].hand.length >= MERCY_LIMIT) {
-              eliminatePlayer(state, state.players[idx], player.id, now);
-            }
-          }
-          if (checkLastStandingWinner(state, now)) return;
+      if (isMercyMode(state.gameMode) && card.number === 0) {
+        const defender = findShieldDefender(state, player.id);
+        if (defender) {
+          state.pendingAction = {
+            type: 'shield_react',
+            playerId: defender.id,
+            attackerId: player.id,
+            trigger: 'zero_pass',
+            card,
+            expiresAt: now + TURN_DURATION_MS,
+          };
+          state.turnExpiresAt = now + TURN_DURATION_MS;
+          pushLog(
+            state,
+            `${player.name} played 0 (Pass Hands) — ${defender.name} can Shield it!`,
+            'action',
+            now,
+          );
+          return;
         }
-        advanceTurn(state, 1, now);
+        executeZeroPassHands(state, player, now);
         return;
       }
 
-      if (card.number === 7) {
+      if (isMercyMode(state.gameMode) && card.number === 7) {
         state.pendingAction = {
           type: 'swap_hand',
           playerId: player.id,
@@ -566,6 +742,20 @@ function resolveWildAndColoredEffect(
       return;
     }
 
+    case 'skip_two': {
+      state.activeColor = card.color as CardColor;
+      const skipped1 = state.players[getNextActiveIndex(state, state.currentTurnIndex, 1)];
+      const skipped2 = state.players[getNextActiveIndex(state, state.currentTurnIndex, 2)];
+      pushLog(
+        state,
+        `${player.name} played ${formatCardName(card)}, skipping ${skipped1.name} & ${skipped2.name}!`,
+        'action',
+        now,
+      );
+      advanceTurn(state, 3, now);
+      return;
+    }
+
     case 'reverse': {
       state.activeColor = card.color as CardColor;
       state.direction = state.direction === 1 ? -1 : 1;
@@ -588,6 +778,25 @@ function resolveWildAndColoredEffect(
 
     case 'skip_everyone': {
       state.activeColor = card.color as CardColor;
+      const defender = findShieldDefender(state, player.id);
+      if (defender) {
+        state.pendingAction = {
+          type: 'shield_react',
+          playerId: defender.id,
+          attackerId: player.id,
+          trigger: 'skip_everyone',
+          card,
+          expiresAt: now + TURN_DURATION_MS,
+        };
+        state.turnExpiresAt = now + TURN_DURATION_MS;
+        pushLog(
+          state,
+          `${player.name} played ${formatCardName(card)} — ${defender.name} can Shield it!`,
+          'action',
+          now,
+        );
+        return;
+      }
       pushLog(
         state,
         `${player.name} played ${formatCardName(card)} — everyone skipped! Play again!`,
@@ -637,6 +846,21 @@ function resolveWildAndColoredEffect(
       return;
     }
 
+    case 'draw6': {
+      state.activeColor = card.color as CardColor;
+      state.pendingDrawCount += 6;
+      state.lastDrawValue = 6;
+      state.lastPenaltyAttackerId = player.id;
+      pushLog(
+        state,
+        `${player.name} stacked ${formatCardName(card)}! Penalty is now +${state.pendingDrawCount}!`,
+        'danger',
+        now,
+      );
+      advanceTurn(state, 1, now);
+      return;
+    }
+
     case 'wild_reverse_draw4': {
       const targetColor = chosenColor ?? 'red';
       state.activeColor = targetColor;
@@ -668,10 +892,30 @@ function resolveWildAndColoredEffect(
       return;
     }
 
+    case 'wild_swap_draw4': {
+      const targetColor = chosenColor ?? 'red';
+      state.activeColor = targetColor;
+      state.pendingAction = {
+        type: 'swap_hand',
+        playerId: player.id,
+        drawPenalty: 4,
+        expiresAt: now + TURN_DURATION_MS,
+      };
+      state.turnExpiresAt = now + TURN_DURATION_MS;
+      pushLog(
+        state,
+        `${player.name} played Wild Swap +4 (${targetColor.toUpperCase()}) — choosing a target!`,
+        'danger',
+        now,
+      );
+      return;
+    }
+
     case 'wild_draw6':
+    case 'wild_draw8':
     case 'wild_draw10': {
       const targetColor = chosenColor ?? 'red';
-      const val = card.kind === 'wild_draw6' ? 6 : 10;
+      const val = card.kind === 'wild_draw6' ? 6 : card.kind === 'wild_draw8' ? 8 : 10;
       state.activeColor = targetColor;
       state.pendingDrawCount += val;
       state.lastDrawValue = val;
@@ -682,6 +926,29 @@ function resolveWildAndColoredEffect(
         'danger',
         now,
       );
+      advanceTurn(state, 1, now);
+      return;
+    }
+
+    case 'wild_shield': {
+      const targetColor = chosenColor ?? 'red';
+      state.activeColor = targetColor;
+      if (state.pendingDrawCount > 0) {
+        state.lastPenaltyAttackerId = player.id;
+        pushLog(
+          state,
+          `SHIELD! ${player.name} blocked +${state.pendingDrawCount} (${targetColor.toUpperCase()}) and bounced it forward!`,
+          'action',
+          now,
+        );
+      } else {
+        pushLog(
+          state,
+          `${player.name} played Wild Shield (${targetColor.toUpperCase()})!`,
+          'action',
+          now,
+        );
+      }
       advanceTurn(state, 1, now);
       return;
     }
@@ -708,6 +975,98 @@ function resolveWildAndColoredEffect(
       );
       return;
     }
+
+    case 'draw1':
+    case 'draw5':
+    case 'wild_draw2': {
+      const validColors = getColorsForState(state.gameMode, state.activeSide);
+      const drawAmt = card.kind === 'draw1' ? 1 : card.kind === 'wild_draw2' ? 2 : 5;
+      state.activeColor =
+        card.color === 'wild' ? chosenColor ?? validColors[0] : (card.color as CardColor);
+
+      const victimIdx = getNextActiveIndex(state, state.currentTurnIndex, 1);
+      const victim = state.players[victimIdx];
+      for (let i = 0; i < drawAmt; i++) {
+        const c = pullOneCard(state, rng, now);
+        if (c) victim.hand.push(c);
+      }
+      resetUknowFlags(victim);
+
+      pushLog(
+        state,
+        `${player.name} played ${formatCardName(card)} — ${victim.name} drew ${drawAmt} and lost their turn!`,
+        'danger',
+        now,
+      );
+      state.currentTurnIndex = victimIdx;
+      advanceTurn(state, 1, now);
+      return;
+    }
+
+    case 'flip': {
+      flipAllCards(state);
+      state.lastEvent = {
+        id: uid('evt'),
+        type: 'flip',
+        playerId: player.id,
+        cardIds: [card.id],
+        cards: [card],
+        count: 1,
+        heavyImpact: true,
+        timestamp: now,
+      };
+      pushLog(
+        state,
+        `FLIP! ${player.name} flipped the deck to the ${state.activeSide.toUpperCase()} SIDE!`,
+        'action',
+        now,
+      );
+      advanceTurn(state, 1, now);
+      return;
+    }
+
+    case 'wild': {
+      const validColors = getColorsForState(state.gameMode, state.activeSide);
+      state.activeColor = chosenColor ?? validColors[0];
+      pushLog(
+        state,
+        `${player.name} played Wild (${state.activeColor.toUpperCase()})!`,
+        'action',
+        now,
+      );
+      advanceTurn(state, 1, now);
+      return;
+    }
+
+    case 'wild_draw_color': {
+      const validColors = getColorsForState(state.gameMode, state.activeSide);
+      const targetColor = chosenColor ?? validColors[0];
+      state.activeColor = targetColor;
+      const victimIdx = getNextActiveIndex(state, state.currentTurnIndex, 1);
+      const victim = state.players[victimIdx];
+      let drawnCount = 0;
+      let guard = 0;
+      while (guard < 112) {
+        guard++;
+        const flipped = pullOneCard(state, rng, now);
+        if (!flipped) break;
+        victim.hand.push(flipped);
+        drawnCount++;
+        if (flipped.color === targetColor) {
+          break;
+        }
+      }
+      resetUknowFlags(victim);
+      pushLog(
+        state,
+        `${player.name} played Wild Draw Color (${targetColor.toUpperCase()}) — ${victim.name} drew ${drawnCount} card${drawnCount === 1 ? '' : 's'}!`,
+        'danger',
+        now,
+      );
+      state.currentTurnIndex = victimIdx;
+      advanceTurn(state, 1, now);
+      return;
+    }
   }
 }
 
@@ -722,11 +1081,35 @@ export function applyGameAction(
   const actor = next.players.find((p) => p.id === playerId);
 
   switch (action.type) {
+    case 'SET_GAME_MODE': {
+      if (next.phase !== 'lobby') return { state, error: 'Can only switch game mode in the lobby.' };
+      if (!actor?.isHost) return { state, error: 'Only the host can switch game mode.' };
+      if (action.gameMode === 'two-side' && next.players.length > TWO_SIDE_MAX_PLAYERS) {
+        return {
+          state,
+          error: `UKNOW: Two Side supports up to ${TWO_SIDE_MAX_PLAYERS} players. Remove ${next.players.length - TWO_SIDE_MAX_PLAYERS} player(s) before switching.`,
+        };
+      }
+      next.gameMode = action.gameMode;
+      next.activeSide = 'light';
+      next.activeColor = 'red';
+      const modeLabel =
+        action.gameMode === 'two-side'
+          ? 'UKNOW: Two Side'
+          : action.gameMode === 'zero-mercy-expansion'
+            ? 'UKNOW: Zero Mercy Expansion'
+            : 'UKNOW: Zero Mercy';
+      pushLog(next, `Mode switched to ${modeLabel}.`, 'action', now);
+      next.revision += 1;
+      return { state: next };
+    }
+
     case 'ADD_BOT': {
       if (next.phase !== 'lobby') return { state, error: 'Can only add bots in the lobby.' };
       if (!actor?.isHost) return { state, error: 'Only the host can add bots.' };
-      if (next.players.length >= MAX_PLAYERS) {
-        return { state, error: `Room is already at ${MAX_PLAYERS} players.` };
+      const maxPlayers = getMaxPlayersForMode(next.gameMode);
+      if (next.players.length >= maxPlayers) {
+        return { state, error: `Room is already at ${maxPlayers} players.` };
       }
 
       const seatIndex = next.players.length;
@@ -829,7 +1212,7 @@ export function applyGameAction(
         'uknow',
         now,
       );
-      if (target.hand.length >= MERCY_LIMIT) {
+      if (isMercyMode(next.gameMode) && target.hand.length >= MERCY_LIMIT) {
         eliminatePlayer(next, target, actor.id, now);
         checkLastStandingWinner(next, now);
       }
@@ -947,7 +1330,7 @@ export function applyGameAction(
       if (next.pendingAction.playerId !== playerId || !actor) {
         return { state, error: 'Not your color choice.' };
       }
-      if (!CARD_COLORS.includes(action.color)) {
+      if (!getColorsForState(next.gameMode, next.activeSide).includes(action.color)) {
         return { state, error: 'Invalid color.' };
       }
 
@@ -1041,27 +1424,165 @@ export function applyGameAction(
         return { state, error: 'Invalid swap target.' };
       }
 
+      const drawPenalty = next.pendingAction.drawPenalty;
       next.pendingAction = null;
-      const temp = actor.hand;
-      actor.hand = target.hand;
-      target.hand = temp;
-      resetUknowFlags(actor);
-      resetUknowFlags(target);
 
-      pushLog(next, `${actor.name} played 7 and swapped hands with ${target.name}!`, 'action', now);
-
-      if (actor.hand.length >= MERCY_LIMIT) {
-        eliminatePlayer(next, actor, actor.id, now);
-      }
-      if (target.hand.length >= MERCY_LIMIT) {
-        eliminatePlayer(next, target, actor.id, now);
-      }
-      if (checkLastStandingWinner(next, now)) {
+      const defender = findShieldDefender(next, actor.id, target.id);
+      if (defender) {
+        next.pendingAction = {
+          type: 'shield_react',
+          playerId: defender.id,
+          attackerId: actor.id,
+          trigger: drawPenalty ? 'swap_draw4' : 'seven_swap',
+          card: {
+            id: 'swap-trigger',
+            color: drawPenalty ? 'wild' : next.activeColor,
+            kind: drawPenalty ? 'wild_swap_draw4' : 'number',
+            number: drawPenalty ? undefined : 7,
+          },
+          targetPlayerId: target.id,
+          expiresAt: now + TURN_DURATION_MS,
+        };
+        next.turnExpiresAt = now + TURN_DURATION_MS;
+        pushLog(
+          next,
+          `${actor.name} targeted ${target.name} with ${drawPenalty ? 'Wild Swap +4' : '7 Swap'} — ${defender.name} can Shield it!`,
+          'action',
+          now,
+        );
         next.revision += 1;
         return { state: next };
       }
 
-      advanceTurn(next, 1, now);
+      executeSwapHandTarget(next, actor, target, drawPenalty, rng, now);
+      next.revision += 1;
+      return { state: next };
+    }
+
+    case 'RESOLVE_SHIELD': {
+      if (next.phase !== 'playing' || next.pendingAction?.type !== 'shield_react') {
+        return { state, error: 'No Shield reaction pending.' };
+      }
+      const pending = next.pendingAction;
+      if (pending.playerId !== playerId || !actor) {
+        return { state, error: 'Not your Shield reaction.' };
+      }
+
+      const attacker = next.players.find((p) => p.id === pending.attackerId);
+      next.pendingAction = null;
+
+      if (action.useShield) {
+        const shieldIdx = actor.hand.findIndex((c) => c.kind === 'wild_shield');
+        if (shieldIdx === -1) {
+          return { state, error: 'No Wild Shield card in hand.' };
+        }
+        const [shieldCard] = actor.hand.splice(shieldIdx, 1);
+        next.discardPile.push(shieldCard);
+        const validColors = getColorsForState(next.gameMode, next.activeSide);
+        const chosenColor =
+          action.color && validColors.includes(action.color) ? action.color : validColors[0];
+        next.activeColor = chosenColor;
+        next.lastEvent = {
+          id: uid('evt'),
+          type: 'play',
+          playerId: actor.id,
+          cardIds: [shieldCard.id],
+          cards: [shieldCard],
+          count: 1,
+          heavyImpact: true,
+          timestamp: now,
+        };
+
+        if (actor.hand.length === 0) {
+          finishRound(next, actor, 'emptied_hand', now);
+          next.revision += 1;
+          return { state: next };
+        }
+        if (actor.hand.length === 1) {
+          if (actor.uknowPreArmed) {
+            actor.uknowCalled = true;
+            actor.uknowVulnerable = false;
+            actor.uknowPreArmed = false;
+            actor.uknowVulnerableSince = null;
+          } else {
+            actor.uknowCalled = false;
+            actor.uknowVulnerable = true;
+            actor.uknowVulnerableSince = now;
+          }
+        } else {
+          resetUknowFlags(actor);
+        }
+
+        const actorSeat = next.players.findIndex((p) => p.id === actor.id);
+        if (actorSeat !== -1) {
+          next.currentTurnIndex = actorSeat;
+        }
+
+        if (pending.trigger === 'swap_draw4') {
+          next.pendingDrawCount = 4;
+          next.lastDrawValue = 4;
+          next.lastPenaltyAttackerId = actor.id;
+          pushLog(
+            next,
+            `SHIELD! ${actor.name} blocked Wild Swap +4 (${chosenColor.toUpperCase()}) and bounced +4 forward!`,
+            'danger',
+            now,
+          );
+        } else {
+          const attackLabel =
+            pending.trigger === 'seven_swap'
+              ? '7 Swap'
+              : pending.trigger === 'zero_pass'
+                ? '0 Pass Hands'
+                : 'Skip Everyone';
+          pushLog(
+            next,
+            `SHIELD! ${actor.name} blocked ${attackLabel} and set color to ${chosenColor.toUpperCase()}!`,
+            'action',
+            now,
+          );
+        }
+        advanceTurn(next, 1, now);
+        next.revision += 1;
+        return { state: next };
+      }
+
+      // Declined Shield: execute the deferred targeted effect
+      if (!attacker || attacker.eliminated) {
+        advanceTurn(next, 1, now);
+        next.revision += 1;
+        return { state: next };
+      }
+
+      if (pending.trigger === 'zero_pass') {
+        executeZeroPassHands(next, attacker, now);
+      } else if (pending.trigger === 'skip_everyone') {
+        pushLog(
+          next,
+          `${attacker.name} played Skip Everyone — everyone skipped! Play again!`,
+          'action',
+          now,
+        );
+        next.hasDrawnThisTurn = false;
+        next.lastDrawnCardId = null;
+        next.turnExpiresAt = now + TURN_DURATION_MS;
+      } else if (pending.targetPlayerId) {
+        const target = next.players.find(
+          (p) => p.id === pending.targetPlayerId && !p.eliminated,
+        );
+        if (target) {
+          executeSwapHandTarget(
+            next,
+            attacker,
+            target,
+            pending.trigger === 'swap_draw4' ? 4 : undefined,
+            rng,
+            now,
+          );
+        } else {
+          advanceTurn(next, 1, now);
+        }
+      }
       next.revision += 1;
       return { state: next };
     }
@@ -1104,7 +1625,7 @@ export function applyGameAction(
         timestamp: now,
       };
 
-      if (actor.hand.length >= MERCY_LIMIT) {
+      if (isMercyMode(next.gameMode) && actor.hand.length >= MERCY_LIMIT) {
         eliminatePlayer(next, actor, null, now);
         if (!checkLastStandingWinner(next, now)) {
           advanceTurn(next, 1, now);
@@ -1207,12 +1728,19 @@ export function applyGameAction(
   }
 }
 
-function pickBestColorForPlayer(player: Player): CardColor {
-  const counts: Record<CardColor, number> = { red: 0, yellow: 0, green: 0, blue: 0 };
+function pickBestColorForPlayer(player: Player, state: Pick<ServerGameState, 'gameMode' | 'activeSide'>): CardColor {
+  const validColors = getColorsForState(state.gameMode, state.activeSide);
+  const counts = new Map<CardColor, number>();
+  for (const col of validColors) counts.set(col, 0);
   for (const c of player.hand) {
-    if (c.color !== 'wild') counts[c.color]++;
+    if (c.color !== 'wild' && counts.has(c.color)) {
+      counts.set(c.color, (counts.get(c.color) ?? 0) + 1);
+    }
   }
-  return CARD_COLORS.reduce((best, col) => (counts[col] > counts[best] ? col : best), 'red');
+  return validColors.reduce(
+    (best, col) => ((counts.get(col) ?? 0) > (counts.get(best) ?? 0) ? col : best),
+    validColors[0],
+  );
 }
 
 /**
@@ -1230,7 +1758,7 @@ export function resolveExpiredTurn(
     if (!actor) return null;
 
     if (state.pendingAction.type === 'choose_color' || state.pendingAction.type === 'roulette_color') {
-      const color = pickBestColorForPlayer(actor);
+      const color = pickBestColorForPlayer(actor, state);
       return applyGameAction(state, actor.id, { type: 'CHOOSE_COLOR', color }, rng, now).state;
     }
 
@@ -1247,6 +1775,16 @@ export function resolveExpiredTurn(
           now,
         ).state;
       }
+    }
+
+    if (state.pendingAction.type === 'shield_react') {
+      return applyGameAction(
+        state,
+        actor.id,
+        { type: 'RESOLVE_SHIELD', useShield: false },
+        rng,
+        now,
+      ).state;
     }
   }
 
@@ -1267,7 +1805,7 @@ export function resolveExpiredTurn(
     if (playable) {
       const chosenColor =
         playable.color === 'wild' && playable.kind !== 'wild_color_roulette'
-          ? pickBestColorForPlayer(current)
+          ? pickBestColorForPlayer(current, state)
           : undefined;
       let working = applyGameAction(
         state,
@@ -1304,11 +1842,23 @@ export function resolveExpiredTurn(
   return null;
 }
 
+function stripOppositeSide(card: Card): Card {
+  return {
+    id: card.id,
+    color: card.color,
+    kind: card.kind,
+    number: card.number,
+  };
+}
+
 export function sanitizeStateForPlayer(
   state: ServerGameState,
   viewerId: string,
 ): ClientGameView {
   const viewer = state.players.find((p) => p.id === viewerId);
+  const isTwoSide = state.gameMode === 'two-side';
+  const oppositeSide = state.activeSide === 'light' ? 'dark' : 'light';
+
   const publicPlayers: PublicPlayer[] = state.players.map((p) => ({
     id: p.id,
     name: p.name,
@@ -1318,6 +1868,10 @@ export function sanitizeStateForPlayer(
     connected: p.connected,
     seatIndex: p.seatIndex,
     cardCount: p.hand.length,
+    oppositeHand:
+      isTwoSide && p.id !== viewerId && !p.eliminated
+        ? p.hand.map((c) => stripOppositeSide(applySideToCard(c, oppositeSide)))
+        : undefined,
     score: p.score,
     eliminated: p.eliminated,
     eliminatedBy: p.eliminatedBy,
@@ -1326,9 +1880,16 @@ export function sanitizeStateForPlayer(
     uknowVulnerable: p.uknowVulnerable,
   }));
 
-  const topCard =
+  const rawTop =
     state.discardPile.length > 0 ? state.discardPile[state.discardPile.length - 1] : null;
-  const recentDiscards = state.discardPile.slice(-4);
+  const topCard = rawTop ? stripOppositeSide(rawTop) : null;
+  const recentDiscards = state.discardPile.slice(-4).map(stripOppositeSide);
+  const rawDrawTop =
+    state.drawPile.length > 0 ? state.drawPile[state.drawPile.length - 1] : null;
+  const drawPileTopOpposite =
+    isTwoSide && rawDrawTop
+      ? stripOppositeSide(applySideToCard(rawDrawTop, oppositeSide))
+      : null;
   const currentTurnPlayer =
     state.phase === 'playing' ? state.players[state.currentTurnIndex] ?? null : null;
   // Private Roulette Visibility: only the victim receives revealed card faces
@@ -1336,18 +1897,28 @@ export function sanitizeStateForPlayer(
     ? {
         ...state.rouletteEvent,
         revealedCards:
-          state.rouletteEvent.victimId === viewerId ? state.rouletteEvent.revealedCards : [],
+          state.rouletteEvent.victimId === viewerId
+            ? state.rouletteEvent.revealedCards.map(stripOppositeSide)
+            : [],
       }
     : null;
 
   return {
     roomCode: state.roomCode,
+    gameMode: state.gameMode,
+    activeSide: state.activeSide,
     roundNumber: state.roundNumber,
     phase: state.phase,
     players: publicPlayers,
     myPlayerId: viewerId,
-    myHand: viewer ? [...viewer.hand] : [],
+    // In Two Side mode, the player physically holds double-sided cards so Hold-to-Peek works client-side
+    myHand: viewer
+      ? isTwoSide
+        ? viewer.hand.map((c) => structuredClone(c))
+        : viewer.hand.map(stripOppositeSide)
+      : [],
     drawPileCount: state.drawPile.length,
+    drawPileTopOpposite,
     topCard,
     recentDiscards,
     discardPileCount: state.discardPile.length,

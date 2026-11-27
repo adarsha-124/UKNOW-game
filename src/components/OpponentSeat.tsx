@@ -2,7 +2,8 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import { AlertTriangle, Bot, Crown, HandMetal, Skull, WifiOff } from 'lucide-react';
 import { DANGER_THRESHOLD, TURN_DURATION_MS } from '../engine/deck';
-import type { PublicPlayer } from '../engine/types';
+import type { Card, DeckSide, GameMode, PublicPlayer } from '../engine/types';
+import { CardView } from './CardView';
 
 export type OpponentFanSide = 'bottom' | 'left' | 'right';
 
@@ -14,27 +15,97 @@ interface OpponentSeatProps {
   compact?: boolean;
   dense?: boolean;
   fanSide?: OpponentFanSide;
+  gameMode?: GameMode;
+  cardSide?: DeckSide;
 }
 
-/**
- * Renders a fanned arc of miniature face-down UKNOW cards tucked inward toward the table center.
- */
 const OpponentCardFan: React.FC<{
   count: number;
+  oppositeHand?: Card[];
   inDanger: boolean;
   compact?: boolean;
   dense?: boolean;
   fanSide?: OpponentFanSide;
-}> = ({ count, inDanger, compact = false, dense = false, fanSide = 'bottom' }) => {
+  gameMode?: GameMode;
+  cardSide?: DeckSide;
+}> = ({
+  count,
+  oppositeHand,
+  inDanger,
+  compact = false,
+  dense = false,
+  fanSide = 'bottom',
+  gameMode = 'zero-mercy',
+  cardSide = 'light',
+}) => {
+  const isTwoSide = gameMode === 'two-side';
+  const isSide = fanSide === 'left' || fanSide === 'right';
+  const tight = compact || dense;
+
+  if (isTwoSide && oppositeHand && oppositeHand.length > 0) {
+    const visibleCards = oppositeHand.slice(0, 16);
+    const total = visibleCards.length;
+    const oppositeSide: DeckSide = cardSide === 'light' ? 'dark' : 'light';
+    // Dynamically tune horizontal overlap so each card's top-left rank/icon & color strip stay visible
+    const overlapPx =
+      total <= 5
+        ? compact
+          ? -8
+          : -7
+        : total <= 8
+          ? -12
+          : total <= 12
+            ? compact
+              ? -15
+              : -16
+            : compact
+              ? -17
+              : -18;
+    const maxAngle = Math.min(26, 6 + total * 1.8);
+
+    return (
+      <div className="relative flex flex-row items-center justify-center pointer-events-none shrink-0 mt-0.5 px-1">
+        {visibleCards.map((oppCard, idx) => {
+          const t = total === 1 ? 0 : idx / (total - 1) - 0.5;
+          const rot = t * maxAngle;
+          const ty = Math.abs(t) * (compact ? 4 : 6);
+
+          return (
+            <div
+              key={oppCard.id}
+              style={{
+                marginLeft: idx === 0 ? 0 : `${overlapPx}px`,
+                transform: `translateY(${ty}px) rotate(${rot}deg)`,
+                zIndex: idx + 1,
+              }}
+              className="shrink-0"
+            >
+              <CardView
+                card={oppCard}
+                size="mini"
+                gameMode="two-side"
+                cardSide={oppositeSide}
+              />
+            </div>
+          );
+        })}
+        {oppositeHand.length > visibleCards.length && (
+          <span className="ml-1 z-30 px-1.5 py-0.5 rounded-full bg-black/90 border border-white/25 font-mono text-[9px] font-black text-violet-200 shadow">
+            +{oppositeHand.length - visibleCards.length}
+          </span>
+        )}
+      </div>
+    );
+  }
+
   const visible = Math.min(Math.max(count, 0), 24);
   if (visible === 0) return null;
 
   const cards = Array.from({ length: visible }, (_, i) => i);
-  const tight = compact || dense;
-  const isSide = fanSide === 'left' || fanSide === 'right';
   const maxSpread = tight ? Math.min(40, 10 + visible * 1.4) : Math.min(54, 12 + visible * 1.9);
   const spreadPx = isSide ? (tight ? 22 : 30) : tight ? 34 : 52;
   const arcDrop = tight ? 4 : 7;
+  const isDark = isTwoSide && cardSide === 'dark';
 
   return (
     <div
@@ -58,7 +129,7 @@ const OpponentCardFan: React.FC<{
           <div
             key={idx}
             style={{
-              backgroundColor: '#0B0B0D',
+              backgroundColor: isDark ? '#150B26' : '#0B0B0D',
               transform: `translate(${tx}px, ${ty}px) rotate(${rot}deg)`,
               zIndex: idx + 1,
             }}
@@ -73,7 +144,11 @@ const OpponentCardFan: React.FC<{
             <div
               className="w-[82%] h-[54%] -rotate-[18deg] rounded-[50%] border border-black"
               style={{
-                background: 'linear-gradient(135deg, #C81D11 0%, #C81D11 60%, #E5A913 100%)',
+                background: isTwoSide
+                  ? 'linear-gradient(135deg, #6D28D9 0%, #8B5CF6 60%, #FFD400 100%)'
+                  : gameMode === 'zero-mercy-expansion'
+                    ? 'linear-gradient(135deg, #8C4A19 0%, #C28840 60%, #E6B87D 100%)'
+                    : 'linear-gradient(135deg, #C81D11 0%, #C81D11 60%, #E5A913 100%)',
               }}
             />
           </div>
@@ -91,18 +166,23 @@ export const OpponentSeat: React.FC<OpponentSeatProps> = ({
   compact = false,
   dense = false,
   fanSide = 'bottom',
+  gameMode = 'zero-mercy',
+  cardSide = 'light',
 }) => {
-  const inDanger = !player.eliminated && player.cardCount >= DANGER_THRESHOLD;
+  const inDanger =
+    gameMode === 'zero-mercy' && !player.eliminated && player.cardCount >= DANGER_THRESHOLD;
   const totalSec = Math.round(TURN_DURATION_MS / 1000);
   const timerPct = Math.max(0, Math.min(100, (turnSecondsLeft / totalSec) * 100));
   const tight = compact || dense;
 
   const layoutClass =
-    fanSide === 'left'
-      ? 'flex-row items-center gap-0.5'
-      : fanSide === 'right'
-        ? 'flex-row-reverse items-center gap-0.5'
-        : 'flex-col items-center gap-0.5';
+    gameMode === 'two-side'
+      ? 'flex-col items-center gap-0.5'
+      : fanSide === 'left'
+        ? 'flex-row items-center gap-0.5'
+        : fanSide === 'right'
+          ? 'flex-row-reverse items-center gap-0.5'
+          : 'flex-col items-center gap-0.5';
 
   return (
     <motion.div
@@ -112,9 +192,8 @@ export const OpponentSeat: React.FC<OpponentSeatProps> = ({
       transition={{ duration: 0.35 }}
       className={`flex origin-center ${layoutClass}`}
     >
-      {/* Avatar & Status Pill */}
       <div
-        className={`relative z-10 glass-panel rounded-xl sm:rounded-2xl transition-all duration-300 ${
+        className={`relative z-10 glass-panel rounded-xl sm:rounded-2xl transition-all duration-500 ${
           dense
             ? 'px-2 py-1 min-w-[96px] max-w-[116px]'
             : compact
@@ -126,7 +205,13 @@ export const OpponentSeat: React.FC<OpponentSeatProps> = ({
             : inDanger
               ? 'border-orange-500/80 shadow-[0_0_20px_rgba(255,68,34,0.45)] animate-pulse-danger'
               : isCurrentTurn
-                ? 'border-emerald-300/85 ring-2 ring-emerald-400/50 bg-emerald-950/55 shadow-[0_0_20px_rgba(16,185,129,0.38)]'
+                ? gameMode === 'two-side'
+                  ? cardSide === 'dark'
+                    ? 'border-violet-300/85 ring-2 ring-violet-400/50 bg-violet-950/55 shadow-[0_0_20px_rgba(139,92,246,0.4)]'
+                    : 'border-pink-300/85 ring-2 ring-pink-400/50 bg-pink-950/45 shadow-[0_0_20px_rgba(244,114,182,0.4)]'
+                  : gameMode === 'zero-mercy-expansion'
+                    ? 'border-[#E6B87D]/85 ring-2 ring-[#C28840]/55 bg-[#3B2314]/65 shadow-[0_0_20px_rgba(217,119,6,0.4)]'
+                    : 'border-emerald-300/85 ring-2 ring-emerald-400/50 bg-emerald-950/55 shadow-[0_0_20px_rgba(16,185,129,0.38)]'
                 : 'border-white/15 bg-black/70'
         }`}
       >
@@ -147,7 +232,17 @@ export const OpponentSeat: React.FC<OpponentSeatProps> = ({
               player.name.slice(0, 2).toUpperCase()
             )}
             {isCurrentTurn && !player.eliminated && (
-              <span className="absolute -bottom-1 -right-1 px-1 rounded bg-emerald-400 text-black font-mono text-[8px] font-black shadow">
+              <span
+                className={`absolute -bottom-1 -right-1 px-1 rounded font-mono text-[8px] font-black shadow transition-colors duration-500 ${
+                  gameMode === 'two-side'
+                    ? cardSide === 'dark'
+                      ? 'bg-violet-400 text-black'
+                      : 'bg-pink-400 text-black'
+                    : gameMode === 'zero-mercy-expansion'
+                      ? 'bg-[#E6B87D] text-black'
+                      : 'bg-emerald-400 text-black'
+                }`}
+              >
                 {turnSecondsLeft}s
               </span>
             )}
@@ -194,17 +289,23 @@ export const OpponentSeat: React.FC<OpponentSeatProps> = ({
           </div>
         </div>
 
-        {/* Active 90s Turn Progress Bar */}
         {isCurrentTurn && !player.eliminated && (
           <div className="mt-1 h-1 w-full rounded-full bg-white/10 overflow-hidden">
             <div
-              className="h-full bg-emerald-400 transition-all duration-500"
+              className={`h-full transition-all duration-500 ${
+                gameMode === 'two-side'
+                  ? cardSide === 'dark'
+                    ? 'bg-violet-400'
+                    : 'bg-pink-400'
+                  : gameMode === 'zero-mercy-expansion'
+                    ? 'bg-[#E6B87D]'
+                    : 'bg-emerald-400'
+              }`}
               style={{ width: `${timerPct}%` }}
             />
           </div>
         )}
 
-        {/* UKNOW Safe / Catchable Button */}
         {!player.eliminated && player.cardCount === 1 && player.uknowCalled && (
           <div className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[8px] font-bold uppercase tracking-wider">
             UKNOW Safe!
@@ -224,14 +325,16 @@ export const OpponentSeat: React.FC<OpponentSeatProps> = ({
         )}
       </div>
 
-      {/* Inward Fanned Face-Down Cards */}
       {!player.eliminated && (
         <OpponentCardFan
           count={player.cardCount}
+          oppositeHand={player.oppositeHand}
           inDanger={inDanger}
           compact={compact}
           dense={dense}
           fanSide={fanSide}
+          gameMode={gameMode}
+          cardSide={cardSide}
         />
       )}
     </motion.div>

@@ -3,7 +3,7 @@ import { GameTable } from './components/GameTable';
 import { LobbyScreen } from './components/LobbyScreen';
 import { OrientationOverlay } from './components/OrientationOverlay';
 import { RulesModal } from './components/RulesModal';
-import type { ClientAction, ClientGameView } from './engine/types';
+import type { ClientAction, ClientGameView, GameMode } from './engine/types';
 import { useViewportControls } from './hooks/useViewportControls';
 import { connectToRoom } from './services/multiplayer/createTransport';
 import type { RoomTransport, TransportKind } from './services/multiplayer/types';
@@ -20,10 +20,11 @@ import {
 export const App: React.FC = () => {
   const [playerName, setPlayerName] = useState<string>(() => getSavedPlayerName() || 'Player');
   const [savedRoom, setSavedRoom] = useState<SavedRoomSession | null>(() => getSavedRoom());
+  const [selectedMode, setSelectedMode] = useState<GameMode | null>(null);
   const [view, setView] = useState<ClientGameView | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showRules, setShowRules] = useState(false);
+  const [rulesMode, setRulesMode] = useState<GameMode | null>(null);
 
   const transportRef = useRef<RoomTransport | null>(null);
   const [transportKind, setTransportKind] = useState<TransportKind | null>(null);
@@ -45,6 +46,7 @@ export const App: React.FC = () => {
       code: string,
       isCreator: boolean,
       preferredMode?: TransportKind | 'auto',
+      gameModeOverride?: GameMode,
     ) => {
       setError(null);
       setConnecting(true);
@@ -57,6 +59,7 @@ export const App: React.FC = () => {
           roomCode: code.toUpperCase(),
           playerName: playerName.trim() || 'Player',
           isCreator,
+          gameMode: gameModeOverride ?? selectedMode ?? 'zero-mercy',
           preferredMode,
           events: {
             onStateChange: (nextView) => {
@@ -74,7 +77,6 @@ export const App: React.FC = () => {
         saveActiveRoom(transport.roomCode, transport.kind);
         setSavedRoom({ roomCode: transport.roomCode, mode: transport.kind, updatedAt: Date.now() });
 
-        // Sync URL query param for easy copy-paste sharing
         const nextUrl = `${window.location.pathname}?room=${transport.roomCode}`;
         window.history.replaceState({}, '', nextUrl);
       } catch (err) {
@@ -83,10 +85,10 @@ export const App: React.FC = () => {
         setConnecting(false);
       }
     },
-    [playerName],
+    [playerName, selectedMode],
   );
 
-  // Auto-join from ?room=XXXXXX URL parameter on load, or reconnect saved room
+  // Auto-join from ?room=XXXXXX URL parameter on load
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const urlRoom = params.get('room')?.trim().toUpperCase();
@@ -113,11 +115,15 @@ export const App: React.FC = () => {
     transportRef.current = null;
     setTransportKind(null);
     setView(null);
+    setSelectedMode(null);
+    setRulesMode(null);
     setError(null);
     clearSavedRoom();
     setSavedRoom(null);
     window.history.replaceState({}, '', window.location.pathname);
   }, []);
+
+  const activeModeForRules: GameMode = view?.gameMode ?? selectedMode ?? 'zero-mercy';
 
   return (
     <>
@@ -125,24 +131,27 @@ export const App: React.FC = () => {
         <LobbyScreen
           playerName={playerName}
           onChangeName={handleNameChange}
+          selectedMode={selectedMode}
+          onSelectMode={setSelectedMode}
           savedRoom={savedRoom}
           roomState={view}
           transportKind={transportKind}
           connecting={connecting}
           error={error}
-          onCreateOnlineRoom={() => void joinRoomFlow(generateRoomCode(), true)}
-          onCreateSoloRoom={() => void joinRoomFlow(generateRoomCode(), true, 'local')}
+          onCreateOnlineRoom={(mode) => void joinRoomFlow(generateRoomCode(), true, undefined, mode)}
+          onCreateSoloRoom={(mode) => void joinRoomFlow(generateRoomCode(), true, 'local', mode)}
           onJoinRoom={(code) => void joinRoomFlow(code, false)}
           onRejoinSaved={() => {
             if (savedRoom) {
               void joinRoomFlow(savedRoom.roomCode, false, savedRoom.mode);
             }
           }}
+          onChangeGameMode={(gameMode) => handleDispatch({ type: 'SET_GAME_MODE', gameMode })}
           onAddBot={() => handleDispatch({ type: 'ADD_BOT' })}
           onRemoveBot={(botId) => handleDispatch({ type: 'REMOVE_BOT', botId })}
           onStartGame={() => handleDispatch({ type: 'START_GAME' })}
           onLeaveRoom={handleLeave}
-          onOpenRules={() => setShowRules(true)}
+          onOpenRules={(mode) => setRulesMode(mode ?? activeModeForRules)}
           isFullscreen={isFullscreen}
           onToggleFullscreen={toggleFullscreen}
           isShortLandscape={isShortLandscape}
@@ -152,7 +161,7 @@ export const App: React.FC = () => {
           view={view}
           onAction={handleDispatch}
           onLeave={handleLeave}
-          onOpenRules={() => setShowRules(true)}
+          onOpenRules={() => setRulesMode(view.gameMode)}
           error={error}
           isFullscreen={isFullscreen}
           onToggleFullscreen={toggleFullscreen}
@@ -160,7 +169,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {showRules && <RulesModal onClose={() => setShowRules(false)} />}
+      {rulesMode && <RulesModal gameMode={rulesMode} onClose={() => setRulesMode(null)} />}
       {isPortraitMobile && (
         <OrientationOverlay onEnterFullscreenAndRotate={() => void enterFullscreenAndRotate()} />
       )}

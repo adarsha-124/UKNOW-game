@@ -1,24 +1,49 @@
-export type CardColor = 'red' | 'yellow' | 'green' | 'blue';
+export type GameMode = 'zero-mercy' | 'zero-mercy-expansion' | 'two-side';
+export type DeckSide = 'light' | 'dark';
+
+export type LightCardColor = 'red' | 'yellow' | 'green' | 'blue';
+export type DarkCardColor = 'pink' | 'teal' | 'orange' | 'purple';
+export type CardColor = LightCardColor | DarkCardColor;
 export type AnyCardColor = CardColor | 'wild';
 
 export type CardKind =
   | 'number'
   | 'skip'
+  | 'skip_two'
   | 'reverse'
+  | 'draw1'
   | 'draw2'
   | 'draw4'
+  | 'draw5'
+  | 'draw6'
+  | 'flip'
   | 'skip_everyone'
   | 'discard_all'
+  | 'wild'
+  | 'wild_draw2'
   | 'wild_reverse_draw4'
+  | 'wild_swap_draw4'
   | 'wild_draw6'
+  | 'wild_draw8'
   | 'wild_draw10'
+  | 'wild_shield'
+  | 'wild_draw_color'
   | 'wild_color_roulette';
+
+export interface CardFace {
+  color: AnyCardColor;
+  kind: CardKind;
+  number?: number;
+}
 
 export interface Card {
   id: string;
   color: AnyCardColor;
   kind: CardKind;
   number?: number; // 0-9 when kind === 'number'
+  // Double-sided data used in 'two-side' mode
+  lightFace?: CardFace;
+  darkFace?: CardFace;
 }
 
 export type PlayDirection = 1 | -1; // 1 = clockwise, -1 = counter-clockwise
@@ -51,13 +76,14 @@ export interface PublicPlayer {
   connected: boolean;
   seatIndex: number;
   cardCount: number;
+  /** In 'two-side' mode, the outward-facing opposite side of each card in this opponent's hand. */
+  oppositeHand?: Card[];
   score: number;
   eliminated: boolean;
   eliminatedBy: string | null;
   uknowPreArmed: boolean;
   uknowCalled: boolean;
   uknowVulnerable: boolean;
-  uknowVulnerableSince?: number | null;
 }
 
 export type PendingAction =
@@ -76,6 +102,16 @@ export type PendingAction =
   | {
       type: 'swap_hand';
       playerId: string;
+      drawPenalty?: number;
+      expiresAt: number;
+    }
+  | {
+      type: 'shield_react';
+      playerId: string;
+      attackerId: string;
+      trigger: 'zero_pass' | 'seven_swap' | 'swap_draw4' | 'skip_everyone';
+      card: Card;
+      targetPlayerId?: string;
       expiresAt: number;
     };
 
@@ -119,7 +155,7 @@ export interface RoundScoreBreakdown {
 
 export interface LastTableEvent {
   id: string;
-  type: 'play' | 'discard_all' | 'draw' | 'penalty_draw';
+  type: 'play' | 'discard_all' | 'draw' | 'penalty_draw' | 'flip';
   playerId: string;
   cardIds: string[];
   cards: Card[];
@@ -130,6 +166,8 @@ export interface LastTableEvent {
 
 export interface ServerGameState {
   roomCode: string;
+  gameMode: GameMode;
+  activeSide: DeckSide;
   roundNumber: number;
   phase: GamePhase;
   players: Player[];
@@ -156,12 +194,16 @@ export interface ServerGameState {
 
 export interface ClientGameView {
   roomCode: string;
+  gameMode: GameMode;
+  activeSide: DeckSide;
   roundNumber: number;
   phase: GamePhase;
   players: PublicPlayer[];
   myPlayerId: string;
   myHand: Card[];
   drawPileCount: number;
+  /** In 'two-side' mode, the outward-facing opposite side of the top card on the draw pile. */
+  drawPileTopOpposite?: Card | null;
   topCard: Card | null;
   recentDiscards: Card[];
   discardPileCount: number;
@@ -184,12 +226,14 @@ export interface ClientGameView {
 }
 
 export type ClientAction =
+  | { type: 'SET_GAME_MODE'; gameMode: GameMode }
   | { type: 'ADD_BOT'; botName?: string }
   | { type: 'REMOVE_BOT'; botId: string }
   | { type: 'START_GAME' }
   | { type: 'PLAY_CARD'; cardId: string; chosenColor?: CardColor }
   | { type: 'CHOOSE_COLOR'; color: CardColor }
   | { type: 'SWAP_HAND'; targetPlayerId: string }
+  | { type: 'RESOLVE_SHIELD'; useShield: boolean; color?: CardColor }
   | { type: 'DRAW_CARD' }
   | { type: 'PASS_AFTER_DRAW' }
   | { type: 'ACCEPT_DRAW_PENALTY' }

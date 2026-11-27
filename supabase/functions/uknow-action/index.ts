@@ -7,7 +7,7 @@ import {
   resolveExpiredTurn,
   sanitizeStateForPlayer,
 } from '../../../src/engine/rules.ts';
-import type { ClientAction, ServerGameState } from '../../../src/engine/types.ts';
+import type { ClientAction, GameMode, ServerGameState } from '../../../src/engine/types.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -99,8 +99,9 @@ Deno.serve(async (req) => {
       (existingRow?.server_state as ServerGameState | undefined) ?? null;
 
     if (operation === 'CREATE_OR_JOIN') {
+      const gameMode: GameMode = body.gameMode === 'two-side' ? 'two-side' : 'zero-mercy';
       if (!serverState) {
-        serverState = createLobbyState(roomCode, user.id, playerName);
+        serverState = createLobbyState(roomCode, user.id, playerName, gameMode);
       } else {
         const res = addOrReconnectPlayer(serverState, user.id, playerName);
         if (res.error) return jsonResponse({ error: res.error }, 400);

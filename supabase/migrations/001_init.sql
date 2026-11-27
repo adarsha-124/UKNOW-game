@@ -1,4 +1,4 @@
--- UKNOW (UNO Show 'Em No Mercy) Server-Authoritative Schema
+-- UKNOW: Zero Mercy & Two Side Server-Authoritative Schema
 -- Run this in your Supabase SQL Editor to enable full server-authoritative mode.
 
 create table if not exists public.uknow_rooms (

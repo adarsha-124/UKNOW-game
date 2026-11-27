@@ -15,6 +15,10 @@ const COLOR_BADGE: Record<RouletteEvent['targetColor'], string> = {
   blue: 'bg-sky-500 text-white',
   green: 'bg-emerald-500 text-slate-950',
   yellow: 'bg-amber-400 text-slate-950',
+  pink: 'bg-pink-500 text-white',
+  teal: 'bg-teal-400 text-slate-950',
+  orange: 'bg-orange-500 text-white',
+  purple: 'bg-purple-600 text-white',
 };
 
 export const RouletteModal: React.FC<RouletteModalProps> = ({ event, onDismiss }) => {

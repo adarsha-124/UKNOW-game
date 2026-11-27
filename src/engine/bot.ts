@@ -1,13 +1,20 @@
-import { CARD_COLORS, getDrawValue } from './deck.ts';
+import { getColorsForState, getDrawValue } from './deck.ts';
 import { isCardPlayable } from './rules.ts';
-import type { Card, CardColor, ClientAction, Player, ServerGameState } from './types.ts';
+import type { Card, CardColor, ClientAction, DeckSide, GameMode, Player, ServerGameState } from './types.ts';
 
-function bestColorInHand(hand: Card[]): CardColor {
-  const counts: Record<CardColor, number> = { red: 0, yellow: 0, green: 0, blue: 0 };
+function bestColorInHand(hand: Card[], gameMode: GameMode, activeSide: DeckSide): CardColor {
+  const valid = getColorsForState(gameMode, activeSide);
+  const counts = new Map<CardColor, number>();
+  for (const col of valid) counts.set(col, 0);
   for (const c of hand) {
-    if (c.color !== 'wild') counts[c.color]++;
+    if (c.color !== 'wild' && counts.has(c.color)) {
+      counts.set(c.color, (counts.get(c.color) ?? 0) + 1);
+    }
   }
-  return CARD_COLORS.reduce((best, c) => (counts[c] > counts[best] ? c : best), 'red');
+  return valid.reduce(
+    (best, c) => ((counts.get(c) ?? 0) > (counts.get(best) ?? 0) ? c : best),
+    valid[0],
+  );
 }
 
 function scoreCardPriority(card: Card, hand: Card[]): number {
@@ -17,12 +24,22 @@ function scoreCardPriority(card: Card, hand: Card[]): number {
   }
   if (card.kind === 'skip_everyone') return 85;
   if (card.kind === 'wild_draw10') return 75;
+  if (card.kind === 'wild_draw8') return 73;
+  if (card.kind === 'wild_draw_color') return 72;
+  if (card.kind === 'draw6') return 71;
   if (card.kind === 'wild_draw6') return 70;
+  if (card.kind === 'wild_swap_draw4') return 69;
+  if (card.kind === 'draw5') return 68;
   if (card.kind === 'wild_color_roulette') return 65;
+  if (card.kind === 'skip_two') return 64;
+  if (card.kind === 'flip') return 62;
   if (card.kind === 'draw4' || card.kind === 'wild_reverse_draw4') return 60;
-  if (card.kind === 'draw2') return 55;
+  if (card.kind === 'wild_draw2' || card.kind === 'draw2') return 55;
+  if (card.kind === 'draw1') return 52;
   if (card.kind === 'skip' || card.kind === 'reverse') return 50;
   if (card.kind === 'number' && card.number === 7) return 45;
+  if (card.kind === 'wild') return 38;
+  if (card.kind === 'wild_shield') return 35;
   if (card.kind === 'number') return 20 + (card.number ?? 0);
   return 10;
 }
@@ -65,7 +82,10 @@ export function decideBotAction(
     if (state.pendingAction.type === 'choose_color' || state.pendingAction.type === 'roulette_color') {
       return {
         botId: pendingBot.id,
-        action: { type: 'CHOOSE_COLOR', color: bestColorInHand(pendingBot.hand) },
+        action: {
+          type: 'CHOOSE_COLOR',
+          color: bestColorInHand(pendingBot.hand, state.gameMode, state.activeSide),
+        },
       };
     }
 
@@ -79,6 +99,30 @@ export function decideBotAction(
           action: { type: 'SWAP_HAND', targetPlayerId: opponents[0].id },
         };
       }
+    }
+
+    if (state.pendingAction.type === 'shield_react') {
+      const shieldAction = state.pendingAction;
+      const trigger = shieldAction.trigger;
+      const attacker = state.players.find((p) => p.id === shieldAction.attackerId);
+      const shouldBlock =
+        trigger === 'swap_draw4' ||
+        (trigger === 'seven_swap' &&
+          attacker !== undefined &&
+          pendingBot.hand.length <= attacker.hand.length) ||
+        (trigger === 'zero_pass' && pendingBot.hand.length <= 4) ||
+        (trigger === 'skip_everyone' && attacker !== undefined && attacker.hand.length <= 3);
+
+      return {
+        botId: pendingBot.id,
+        action: {
+          type: 'RESOLVE_SHIELD',
+          useShield: shouldBlock,
+          color: shouldBlock
+            ? bestColorInHand(pendingBot.hand, state.gameMode, state.activeSide)
+            : undefined,
+        },
+      };
     }
   }
 
@@ -109,19 +153,24 @@ export function decideBotAction(
 
   const playable = current.hand.filter((c) => isCardPlayable(c, state));
 
-  // If stack is active, stack the smallest sufficient draw card (or biggest if cornered)
+  // If stack is active in Zero Mercy / Expansion, stack smallest draw card or play Wild Shield to deflect
   if (state.pendingDrawCount > 0) {
     if (playable.length > 0) {
-      const sorted = [...playable].sort(
-        (a, b) => (getDrawValue(a) ?? 99) - (getDrawValue(b) ?? 99),
-      );
+      const sorted = [...playable].sort((a, b) => {
+        const va = a.kind === 'wild_shield' ? 999 : (getDrawValue(a) ?? 99);
+        const vb = b.kind === 'wild_shield' ? 999 : (getDrawValue(b) ?? 99);
+        return va - vb;
+      });
       const chosen = sorted[0];
       return {
         botId: current.id,
         action: {
           type: 'PLAY_CARD',
           cardId: chosen.id,
-          chosenColor: chosen.color === 'wild' ? bestColorInHand(current.hand) : undefined,
+          chosenColor:
+            chosen.color === 'wild'
+              ? bestColorInHand(current.hand, state.gameMode, state.activeSide)
+              : undefined,
         },
       };
     }
@@ -139,7 +188,7 @@ export function decideBotAction(
           cardId: drawnCard.id,
           chosenColor:
             drawnCard.color === 'wild' && drawnCard.kind !== 'wild_color_roulette'
-              ? bestColorInHand(current.hand)
+              ? bestColorInHand(current.hand, state.gameMode, state.activeSide)
               : undefined,
         },
       };
@@ -154,9 +203,13 @@ export function decideBotAction(
     );
     const chosen = sorted[0];
 
-    // If playing 7 would swap a 1-card hand into an opponent's 10-card hand, prefer another playable card if available
     let finalCard = chosen;
-    if (chosen.kind === 'number' && chosen.number === 7 && current.hand.length <= 2) {
+    if (
+      state.gameMode !== 'two-side' &&
+      chosen.kind === 'number' &&
+      chosen.number === 7 &&
+      current.hand.length <= 2
+    ) {
       const alt = sorted.find((c) => !(c.kind === 'number' && c.number === 7));
       if (alt) finalCard = alt;
     }
@@ -168,7 +221,7 @@ export function decideBotAction(
         cardId: finalCard.id,
         chosenColor:
           finalCard.color === 'wild' && finalCard.kind !== 'wild_color_roulette'
-            ? bestColorInHand(current.hand)
+            ? bestColorInHand(current.hand, state.gameMode, state.activeSide)
             : undefined,
       },
     };

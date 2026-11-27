@@ -1,16 +1,18 @@
 import React from 'react';
 import { motion } from 'framer-motion';
-import type { CardColor } from '../engine/types';
+import type { CardColor, DeckSide, GameMode } from '../engine/types';
 
 interface ColorPickerModalProps {
   title?: string;
   subtitle?: string;
   secondsLeft?: number;
+  gameMode?: GameMode;
+  activeSide?: DeckSide;
   onSelectColor: (color: CardColor) => void;
   onCancel?: () => void;
 }
 
-const COLOR_OPTIONS: Array<{
+const LIGHT_COLOR_OPTIONS: Array<{
   color: CardColor;
   label: string;
   classes: string;
@@ -38,13 +40,45 @@ const COLOR_OPTIONS: Array<{
   },
 ];
 
+const DARK_COLOR_OPTIONS: Array<{
+  color: CardColor;
+  label: string;
+  classes: string;
+}> = [
+  {
+    color: 'pink',
+    label: 'Pink',
+    classes: 'from-[#EC4899] to-[#9D174D] border-pink-300/40 shadow-[0_0_20px_rgba(236,72,153,0.35)]',
+  },
+  {
+    color: 'teal',
+    label: 'Teal',
+    classes: 'from-[#14B8A6] to-[#115E59] border-teal-300/40 shadow-[0_0_20px_rgba(20,184,166,0.35)]',
+  },
+  {
+    color: 'orange',
+    label: 'Orange',
+    classes: 'from-[#F97316] to-[#9A3412] border-orange-300/40 shadow-[0_0_20px_rgba(249,115,22,0.35)]',
+  },
+  {
+    color: 'purple',
+    label: 'Purple',
+    classes: 'from-[#8B5CF6] to-[#4C1D95] border-violet-300/45 shadow-[0_0_20px_rgba(139,92,246,0.4)]',
+  },
+];
+
 export const ColorPickerModal: React.FC<ColorPickerModalProps> = ({
   title = 'Choose Active Color',
   subtitle,
   secondsLeft,
+  gameMode = 'zero-mercy',
+  activeSide = 'light',
   onSelectColor,
   onCancel,
 }) => {
+  const options =
+    gameMode === 'two-side' && activeSide === 'dark' ? DARK_COLOR_OPTIONS : LIGHT_COLOR_OPTIONS;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
       <motion.div
@@ -55,13 +89,11 @@ export const ColorPickerModal: React.FC<ColorPickerModalProps> = ({
         <h3 className="font-display text-xl font-bold text-white">{title}</h3>
         {subtitle && <p className="mt-1 text-xs text-slate-300">{subtitle}</p>}
         {secondsLeft !== undefined && (
-          <p className="mt-1 text-xs font-mono text-slate-400">
-            Auto-picking in {secondsLeft}s
-          </p>
+          <p className="mt-1 text-xs font-mono text-slate-400">Auto-picking in {secondsLeft}s</p>
         )}
 
         <div className="mt-5 grid grid-cols-2 gap-3">
-          {COLOR_OPTIONS.map((opt) => (
+          {options.map((opt) => (
             <motion.button
               key={opt.color}
               type="button"
